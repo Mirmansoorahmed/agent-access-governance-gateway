@@ -1,4 +1,20 @@
-# Agent Access Governance Gateway
+# Agent Access Governance Gateway: runtime checks for every AI-agent tool call, on top of Microsoft APM
+
+**Problem:** Microsoft APM decides which MCP tools may be *installed*, but nothing checks each *call* afterwards: who is calling, whether the tool description changed, or whether a human must approve.
+**What it does:** This fork re-reads the same `apm-policy.yml` and `apm.lock.yaml` at runtime and decides every MCP `tools/call` with four checks: tool approved, caller's OIDC group allowed (OPA/Rego), description unchanged (SHA-256 pin), approval tier (allow / ask / deny / four-eyes / break-glass). It fails closed and writes redacted OpenTelemetry evidence and five auditor reports. Upstream APM code is not modified.
+
+**Run it in 3 steps** (Python 3.10+; step 3 needs the `opa` binary):
+```bash
+pip install -e .
+make demo
+python -m eval --opa --out /tmp/opa-eval.json
+```
+
+**What you'll see:** the demo prints five stages (unapproved tool → four-eyes onboarding → allow → drift BLOCK → wrong-group BLOCK) and writes reports to `reports/out/`. Committed OPA run: 37 attack cases 100% blocked, 16 benign cases 0% false-block, overhead p95 12.72 ms.
+
+**Read more:** [Design](docs/DESIGN.md) · [Architecture diagram](docs/architecture-v2.png) · [Demo guide](demo/README.md) · [Eval results](eval/results/latest-opa.json) · [Spec](.kiro/specs/access-governance-gateway/) · [Limitations](#limitations) · [Upstream APM README](docs/UPSTREAM-README.md) · [How I built this](#how-i-built-this)
+
+---
 
 A fork of [microsoft/apm](https://github.com/microsoft/apm) that adds a **runtime
 Access Governance Gateway** on top of APM's install-time governance. **One policy,
@@ -140,6 +156,19 @@ file, then `make results-table` to refresh this section.
   in Rego is **future work**.
 - The **Audit Summary** maps controls to ISO/IEC 42001 Annex A themes and EU AI
   Act Art. 12 / 14 **illustratively** — not a conformity claim.
+
+## How I built this
+
+What I owned:
+- **The gap analysis:** what upstream APM does at install time and what it does not do at runtime (identity, drift, approvals, evidence). See [docs/DESIGN.md](docs/DESIGN.md) §2–§5.
+- **The policy model:** the four checks, the approval tiers, four-eyes and break-glass rules, and the rule "fail closed if policy, lockfile or OPA cannot be loaded".
+- **Test cases:** the attack and benign suites (37 + 16 cases across all reason codes) and the five-stage demo story.
+- **Review and runs:** I ran the tests and the OPA-backed eval myself. I committed that result (`eval/results/latest-opa.json`), and the README table is rendered from it, not typed by hand.
+
+### What didn't work, and what I changed
+1. **Real OPA found bugs the offline tests did not.** The first test environment had no OPA binary, so I ran the code against real OPA 1.22.3. Two problems showed up. The policy data was loaded twice (YAML and a JSON mirror), which caused a conflict. And a missing `apm.lock.yaml` did not fail closed. Both were fixed: the data mirror moved out of the policy bundle, and a missing lockfile now raises a policy-load failure. *(commit cfff7656)*
+2. **Reports looked fine even with no evidence.** With no evidence files, the report step printed all-zero reports, which looks like "nothing was blocked". I changed it to fail closed: no evidence, no report. Four-eyes also became a real two-step flow with two different approvers. *(commit 08e36f9a)*
+3. **The README claimed more than the code did.** It said access is matched on role, department and seniority. In fact, check 2 only matches OIDC **group** claims. I corrected the wording and listed the finer claims as future work in Limitations. *(commit c29d2e13; README Limitations)*
 
 ## Credit & license
 
